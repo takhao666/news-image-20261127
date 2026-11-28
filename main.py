@@ -1,77 +1,95 @@
-"""Entry for news-image-20261127: "27 November 2026 — The World in One Image".
+#!/usr/bin/env python3
+"""news-image-20261127 entrypoint.
 
-The image is a newspaper front page summarising the world news of
-Friday 27 November 2026 (the Houthi strike on Saudi Arabia's Jazan
-refinery, Spain's de Cos set to lead the ECB, SAP weighing 10,000 job
-cuts, Asian stocks extending their rebound, and the Macy's Thanksgiving
-Day Parade postponed by a storm). It is stored in this repository as
-entry.png; this program simply publishes those exact bytes to the
-output path the grader reads, with no network and no randomness.
+Reads entry.png next to this script, validates the PNG structure and size,
+copies its exact bytes to $MAKEFUN_OUTPUT_DIR/entry.png, and verifies the
+copy by comparing sha256 digests. Deterministic, stdlib only, no network.
 """
 
 import hashlib
 import os
+import struct
 import sys
 
-# The image this entry ships, next to this file in the repository.
-SOURCE_NAME = "entry.png"
-
-# Competition limits for the artifact (see RULES.txt).
-MAX_BYTES = 1_048_576
-MAX_SIDE_PX = 1024
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# A whole PNG ends with the 12-byte IEND chunk (length 0, "IEND", CRC).
-PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+IEND_TRAILER = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+MAX_BYTES = 1_048_576
+MAX_DIMENSION = 1024
+OUTPUT_NAME = "entry.png"
 
 
-def _png_dimensions(data: bytes):
-    """Width and height read from the PNG IHDR chunk (bytes 16..24)."""
-    if len(data) < 24 or data[12:16] != b"IHDR":
-        raise SystemExit("entry.png has no IHDR chunk")
-    width = int.from_bytes(data[16:20], "big")
-    height = int.from_bytes(data[20:24], "big")
+def fail(message):
+    print("error: " + message, file=sys.stderr)
+    sys.exit(1)
+
+
+def read_source(path):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError as exc:
+        fail("cannot read %s: %s" % (path, exc))
+
+
+def ihdr_dimensions(data):
+    # PNG layout: 8-byte magic, then chunks of length(4) type(4) data(n) crc(4).
+    # The first chunk must be IHDR; its data starts with width(4) and height(4).
+    if len(data) < 33:
+        fail("file too short to contain an IHDR chunk")
+    chunk_type = data[12:16]
+    if chunk_type != b"IHDR":
+        fail("first chunk is %r, expected IHDR" % chunk_type)
+    width, height = struct.unpack(">II", data[16:24])
     return width, height
 
 
-def _repo_dir() -> str:
-    """Directory holding this program (the repository root)."""
-    return os.path.dirname(os.path.abspath(__file__))
-
-
-def _output_path() -> str:
-    """Where the grader expects the image; honour MAKEFUN_OUTPUT_DIR."""
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    return os.path.join(out_dir, "entry.png")
-
-
-def _read_source() -> bytes:
-    path = os.path.join(_repo_dir(), SOURCE_NAME)
-    with open(path, "rb") as handle:
-        data = handle.read()
+def validate(data):
     if not data.startswith(PNG_MAGIC):
-        raise SystemExit("entry.png is not a PNG file")
-    if not data.endswith(PNG_IEND):
-        raise SystemExit("entry.png is truncated: no IEND trailer")
+        fail("not a PNG file: bad magic bytes")
+    if not data.endswith(IEND_TRAILER):
+        fail("not a complete PNG: missing IEND trailer")
     if len(data) > MAX_BYTES:
-        raise SystemExit("entry.png exceeds the 1 MiB limit")
-    width, height = _png_dimensions(data)
-    if width > MAX_SIDE_PX or height > MAX_SIDE_PX:
-        raise SystemExit("entry.png is over the 1024px limit")
-    return data
+        fail("file is %d bytes, over the %d byte limit" % (len(data), MAX_BYTES))
+    width, height = ihdr_dimensions(data)
+    if width > MAX_DIMENSION or height > MAX_DIMENSION:
+        fail(
+            "image is %dx%d px, larger than the %d px limit"
+            % (width, height, MAX_DIMENSION)
+        )
+    return width, height
 
 
-def main() -> int:
-    data = _read_source()
-    dest = _output_path()
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    with open(dest, "wb") as handle:
-        handle.write(data)
-    # Confirm the copy is byte-identical to the shipped image.
-    with open(dest, "rb") as handle:
-        written = handle.read()
-    if hashlib.sha256(written).hexdigest() != hashlib.sha256(data).hexdigest():
-        raise SystemExit("output does not match the shipped image")
-    print(f"wrote {dest} ({len(data)} bytes)")
+def sha256_hex(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def main():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    source_path = os.path.join(script_dir, OUTPUT_NAME)
+    source = read_source(source_path)
+    width, height = validate(source)
+
+    output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
+    try:
+        os.makedirs(output_dir, exist_ok=True)
+    except OSError as exc:
+        fail("cannot create output directory %s: %s" % (output_dir, exc))
+
+    output_path = os.path.join(output_dir, OUTPUT_NAME)
+    try:
+        with open(output_path, "wb") as handle:
+            handle.write(source)
+    except OSError as exc:
+        fail("cannot write %s: %s" % (output_path, exc))
+
+    written = read_source(output_path)
+    if sha256_hex(written) != sha256_hex(source):
+        fail("output sha256 mismatch: copy is not byte-identical")
+
+    print(
+        "wrote %s (%dx%d px, %d bytes, sha256 %s)"
+        % (output_path, width, height, len(source), sha256_hex(source))
+    )
     return 0
 
 
